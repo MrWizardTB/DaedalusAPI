@@ -830,7 +830,7 @@ impl ApiApp {
     fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
-            icons::paint(ui.painter(), r, Icon::Logo, theme::accent());
+            icons::paint(ui.painter(), r, Icon::Logo, crate::ACCENT);
             widgets::text(
                 ui,
                 "Daedalus API",

@@ -10,6 +10,14 @@ mod model;
 mod send;
 mod store;
 
+/// The brand accent (#FF6A3D): the logo, selections and highlights.
+pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 106, 61);
+
+/// [`ACCENT`] at `alpha` for tinted fills.
+pub fn accent_tint(alpha: u8) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(255, 106, 61, alpha)
+}
+
 fn main() -> eframe::Result {
     if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
         println!(

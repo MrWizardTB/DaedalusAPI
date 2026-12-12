@@ -884,6 +884,10 @@ name = "daedalus-services"
 version = "6.0.0-alpha.1"
 dependencies = [
  "daedalus-lang",
+ "daedalus-psi-core",
+ "daedalus-psi-inspections",
+ "daedalus-psi-parser",
+ "daedalus-psi-resolve",
  "git2",
  "lsp-types",
  "ropey",
