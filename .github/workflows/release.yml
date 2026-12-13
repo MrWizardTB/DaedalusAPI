@@ -1,0 +1,102 @@
+# Build, test and package Daedalus API on Linux, macOS and Windows.
+# - Every run (manual or tag) uploads the packages as workflow artifacts.
+# - Pushing a tag like v4.1.0 also creates a GitHub release with them and SHA256SUMS.txt;
+#   a tag with "-" (v5.0.0-alpha.2) makes a prerelease.
+# Daedalus API builds on the Daedalus core next to it (path = "../../IDEs/DaedalusIDEA/…", public),
+# which needs the private DaedalusPlugins next to it: the PLUGINS_TOKEN secret is a
+# read-only token for that repository.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  APP: daedalus-api
+  CORE_REF: v6.0.0-alpha.1
+  PLUGINS_REF: v4.1.0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, pkg: linux-x86_64.tar.gz }
+          - { os: windows-latest, pkg: windows-x64.zip }
+          - { os: macos-15, pkg: macos-universal.zip }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Daedalus core and shared plugins, next to this repo
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.PLUGINS_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::Add the PLUGINS_TOKEN secret (read access to DaedalusPlugins)"; exit 1; }
+          git clone --depth 1 --branch "$CORE_REF" https://github.com/MrWizardTB/DaedalusIDEA.git ../../IDEs/DaedalusIDEA
+          git clone --depth 1 --branch "$PLUGINS_REF" "https://x-access-token:${TOKEN}@github.com/MrWizardTB/DaedalusPlugins.git" ../../AdditionalTools/DaedalusPlugins
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: System libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev zlib1g-dev
+      - name: Test
+        if: runner.os == 'Linux'
+        run: cargo test --release
+      - name: Build
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            # One universal binary for Apple silicon and Intel Macs.
+            cargo build --release --target aarch64-apple-darwin
+            cargo build --release --target x86_64-apple-darwin
+            mkdir -p target/release
+            lipo -create -output "target/release/$APP" \
+              "target/aarch64-apple-darwin/release/$APP" "target/x86_64-apple-darwin/release/$APP"
+          else
+            cargo build --release
+          fi
+      - name: Package
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v=dev
+          name="$APP-$v-${{ matrix.pkg }}"
+          mkdir -p dist stage
+          cp README.md LICENSE-MIT LICENSE-APACHE stage/
+          case "$RUNNER_OS" in
+            Windows) cp "target/release/$APP.exe" stage/ && (cd stage && 7z a -tzip "../dist/$name" .) ;;
+            macOS) cp "target/release/$APP" stage/ && (cd stage && zip -r "../dist/$name" .) ;;
+            Linux) cp "target/release/$APP" stage/ && tar -C stage -czf "dist/$name" . ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.pkg }}
+          path: dist/*
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum * > SHA256SUMS.txt && cd ..
+          pre=(); [[ "$GITHUB_REF_NAME" == *-* ]] && pre=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Daedalus API ${GITHUB_REF_NAME#v}" --generate-notes "${pre[@]}"
