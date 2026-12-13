@@ -6,7 +6,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use daedalus_core::edition::Dirs;
+use daedalus_core::updates::AutoUpdate;
 use daedalus_ui::icons::{self, Icon};
+use daedalus_ui::widgets::UpdateAction;
 use daedalus_ui::{theme, widgets};
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, RichText, ScrollArea, TextEdit, Ui, vec2};
 
@@ -57,6 +59,8 @@ enum SideAction {
 type Sent = (u64, Result<Response, String>);
 
 pub struct ApiApp {
+    /// Automatic updates (daily check at startup, install on click).
+    updates: Option<AutoUpdate>,
     store: Option<Store>,
     collections: Vec<Collection>,
     envs: Environments,
@@ -116,9 +120,17 @@ fn method_color(m: Method) -> Color32 {
 impl ApiApp {
     pub fn new(ctx: &egui::Context) -> Self {
         theme::install(ctx);
-        let store = Dirs::resolve(DIR_NAME, &|k| std::env::var_os(k)).map(|d| Store::new(d.data));
+        let dirs = Dirs::resolve(DIR_NAME, &|k| std::env::var_os(k));
+        let updates = dirs.as_ref().map(|d| {
+            let repaint = ctx.clone();
+            AutoUpdate::for_app("api", env!("CARGO_PKG_VERSION"), d, move || {
+                repaint.request_repaint()
+            })
+        });
+        let store = dirs.map(|d| Store::new(d.data));
         let (tx, rx) = channel();
         let mut app = Self {
+            updates,
             store,
             collections: Vec::new(),
             envs: Environments::default(),
@@ -867,6 +879,21 @@ impl ApiApp {
                 self.dialog = Some(Dialog::Environments { selected: 0 });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(up) = &mut self.updates {
+                    ui.menu_button("⋯", |ui| {
+                        if ui.button("Check for Updates…").clicked() {
+                            up.check_now();
+                            ui.close();
+                        }
+                        let mut auto = up.auto();
+                        if ui
+                            .checkbox(&mut auto, "Check for updates at startup")
+                            .changed()
+                        {
+                            up.set_auto(auto);
+                        }
+                    });
+                }
                 if ui.button("Import curl…").clicked() {
                     self.dialog = Some(Dialog::Import(String::new()));
                 }
@@ -1124,6 +1151,24 @@ impl eframe::App for ApiApp {
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| self.header(ui));
+        if let Some(up) = &mut self.updates {
+            up.poll();
+            if up.should_show() {
+                let mut action = None;
+                egui::Panel::top("api_update").show(ui, |ui| {
+                    action = widgets::update_bar(ui, up.state());
+                });
+                match action {
+                    Some(UpdateAction::Install) => up.install(),
+                    Some(UpdateAction::Dismiss) => up.dismiss(),
+                    Some(UpdateAction::Restart) => match up.restart() {
+                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => self.message = Some((e, true)),
+                    },
+                    None => {}
+                }
+            }
+        }
         if let Some((m, err)) = self.message.clone() {
             egui::Panel::bottom("api_status")
                 .frame(
